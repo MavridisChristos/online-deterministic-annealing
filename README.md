@@ -16,7 +16,7 @@
 
 Current Version: 
 
-    version = "1.0.1"
+    version = "1.1.0"
 
 Dependencies: 
 
@@ -27,7 +27,7 @@ Dependencies:
     "scipy>=1.16.2",
     "shapely>=2.1.2",
     ]
-    requires-python = ">=3.8"
+    requires-python = ">=3.11"
 
 License: 
 
