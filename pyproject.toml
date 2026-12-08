@@ -14,10 +14,10 @@ dependencies = [
 ]
 requires-python = ">=3.11"
 authors = [
-  {name = "Christos Mavridis", email = "mavridis@kth.se"},
+  {name = "Christos Mavridis", email = "christos.mavridis@tuwien.ac.at"},
 ]
 maintainers = [
-  {name = "Christos Mavridis", email = "mavridis@kth.se"},
+  {name = "Christos Mavridis", email = "christos.mavridis@tuwien.ac.at"},
 ]
 description = "Online Deterministic Annealing Algorithm"
 readme = "README.md"
