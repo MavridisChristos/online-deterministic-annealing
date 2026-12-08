@@ -149,6 +149,13 @@ ODA Parameters
 - jit = True
     # Using jit/python for Bregman divergences
 
+### Stochastic Approximation Update
+
+- linear_update = True
+    # O(K) cost per observation: the normalizer of the Gibbs probabilities is computed once per observation
+    # and updated incrementally after each codevector update.
+    # False: recompute it for every codevector (O(K^2) per observation). Same results up to floating-point rounding.
+
 
 '''
 
@@ -291,7 +298,9 @@ class ODA:
                  # Verbose
                  verbose = 2, # 0,1,2
                  # Python or Jit
-                 jit = True
+                 jit = True,
+                 # O(K) stochastic approximation update (False: original O(K^2) update)
+                 linear_update = True
                  ):
         
         ### Tree-Structure Parameters
@@ -428,6 +437,7 @@ class ODA:
         self.low_p_warnings = 0 # for warnings regarding probability estimates: Unused??
         self.practical_zero = PRACTICAL_ZERO # for the log inside KL divergence
         self.jit = jit
+        self.linear_update = linear_update
 
         self.e_p = self.BregmanD(np.atleast_1d(0),np.atleast_1d(0+perturb_param[self.mylayer]))            
         self.e_n = self.BregmanD(np.atleast_1d(0),np.atleast_1d(0+effective_neighborhood[self.mylayer]))            
@@ -763,7 +773,8 @@ class ODA:
 
             if self.jit:
                 
-                px, sx, mu = _sa_update(
+                sa_update = _sa_update_linear if self.linear_update else _sa_update
+                px, sx, mu = sa_update(
                     mu, labels, px, sx,
                     datum, datum_label, lenx, self.observe_xy,
                     self.separate, self.T, self.bb, self.Bregman_phi)
@@ -777,33 +788,64 @@ class ODA:
 
                 T_inv = (1 - self.T) / self.T
                 bb_step = 1 / (self.bb + 1)
+                weight_x = 1-self.observe_xy
+                weight_y = self.observe_xy
 
-                for k in range(self.K):
-                    
+                if self.linear_update:
+                    # O(K): Gibbs weights and their sum computed once,
+                    # then only the updated codevector's weight is replaced.
                     if self.separate:
-                        px_classification = [px[i] if datum_label==labels[i] else 0 
-                                                for i in range(px.shape[0])]
-                    else: 
-                        px_classification = px
+                        mask = np.array([1.0 if datum_label==labels[i] else 0.0 
+                                         for i in range(self.K)], dtype=DTYPE)
+                    else:
+                        mask = np.ones(self.K, dtype=DTYPE)
+                    dist = lambda m: (weight_x*self.BregmanD(datum[:lenx],m[:lenx]) 
+                                      + weight_y*self.BregmanD(datum[lenx:],m[lenx:]))
+                    w = np.array([mask[i]*px[i]*np.exp(-dist(mu[i])*T_inv) 
+                                  for i in range(self.K)], dtype=DTYPE)
+                    w_sum = w.sum()
 
-                    # if self.observe_xy:
-                    #     d = [self.BregmanD(datum,m) for m in mu]
-                    # else:
-                    weight_x = 1-self.observe_xy
-                    weight_y = self.observe_xy
-                    d = [weight_x*self.BregmanD(datum[:lenx],m[:lenx]) 
-                         + weight_y*self.BregmanD(datum[lenx:],m[lenx:]) for m in mu]
+                    for k in range(self.K):
+                        pxkhat = w[k]/w_sum if w_sum > 0 else 0
+                        # SA update
+                        px[k] = px[k] + bb_step *(pxkhat - px[k])
+                        sx[k] = sx[k] + bb_step *(pxkhat*datum - sx[k])
+                        mu[k] = sx[k]/px[k]
+                        # replace the k-th term of the normalizer
+                        w_new = mask[k]*px[k]*np.exp(-dist(mu[k])*T_inv)
+                        w_sum = w_sum + w_new - w[k]
+                        w[k] = w_new
+                        if w_sum <= 0:
+                            w_sum = w.sum()
 
-                    pxk_sum = np.dot(px_classification,[np.exp(-dj*T_inv) for dj in d])
-                    if pxk_sum == 0: # e.g. if no codevectors of the same class as observation
-                        pxkhat = 0 # or break
-                    else:    
-                        pxkhat = px_classification[k]*np.exp(-d[k]*T_inv)/pxk_sum
+                else:
+                    # O(K^2): Gibbs normalizer recomputed for every codevector
+                    for k in range(self.K):
                     
-                    # SA update
-                    px[k] = px[k] + bb_step *(pxkhat - px[k])
-                    sx[k] = sx[k] + bb_step *(pxkhat*datum - sx[k])
-                    mu[k] = sx[k]/px[k]
+                        if self.separate:
+                            px_classification = [px[i] if datum_label==labels[i] else 0 
+                                                    for i in range(px.shape[0])]
+                        else: 
+                            px_classification = px
+
+                        # if self.observe_xy:
+                        #     d = [self.BregmanD(datum,m) for m in mu]
+                        # else:
+                        weight_x = 1-self.observe_xy
+                        weight_y = self.observe_xy
+                        d = [weight_x*self.BregmanD(datum[:lenx],m[:lenx]) 
+                             + weight_y*self.BregmanD(datum[lenx:],m[lenx:]) for m in mu]
+
+                        pxk_sum = np.dot(px_classification,[np.exp(-dj*T_inv) for dj in d])
+                        if pxk_sum == 0: # e.g. if no codevectors of the same class as observation
+                            pxkhat = 0 # or break
+                        else:    
+                            pxkhat = px_classification[k]*np.exp(-d[k]*T_inv)/pxk_sum
+                    
+                        # SA update
+                        px[k] = px[k] + bb_step *(pxkhat - px[k])
+                        sx[k] = sx[k] + bb_step *(pxkhat*datum - sx[k])
+                        mu[k] = sx[k]/px[k]
 
                 self.px = [x for x in px]
                 self.sx = [x for x in sx]
@@ -1116,7 +1158,8 @@ class ODA:
                 bb_step=self.bb_step_arxiv,
                 # Verbose
                 verbose=self.verbose,
-                jit = self.jit)
+                jit = self.jit,
+                linear_update = self.linear_update)
                 )
             
             self.children[-1].parameters=[copy.deepcopy(self.parameters[i])]
@@ -1761,6 +1804,75 @@ def _sa_update(mu, labels, px, sx,
         sx[k] = sxk
         mu[k] = muk
         labels[k] = labelsk
+
+    return px, sx, mu
+
+
+# Stochastic Approximation Update, O(K) per observation
+###############################################################################
+
+@njit(fastmath=True, cache=True)
+def _sa_update_linear(mu, labels, px, sx,  
+                      datum, datum_label, lenx, observe_xy, 
+                      sep, T, bb, phi='phi_Eucl'):
+    # Same sequential update as _sa_update, but the normalizer of the Gibbs
+    # probabilities is computed once and updated after each codevector update.
+    
+    pzero = np.float32(1e-9)
+    T_inv = np.float32( (1-T) / T )
+    K = mu.shape[0]
+    bb_step = np.float32( 1 / (bb+1) )
+    weight_x = 1-observe_xy
+    weight_y = observe_xy
+
+    mask = np.ones(K, dtype=px.dtype)
+    if sep:
+        for i in range(K):
+            if datum_label != labels[i]:
+                mask[i] = 0.0
+
+    # Gibbs weights and normalizer
+    w = np.zeros(K, dtype=px.dtype)
+    for i in range(K):
+        d = weight_x*_BregmanD(datum[:lenx], mu[i][:lenx], phi) + \
+            weight_y*_BregmanD(datum[lenx:], mu[i][lenx:], phi)
+        w[i] = mask[i] * px[i] * np.exp(-d * T_inv)
+    w_sum = np.sum(w)
+
+    for k in range(K): 
+
+        pxk = px[k]
+        muk = mu[k]
+        sxk = sx[k]
+
+        # hat_pmu[k]
+        pxkhat = np.float32(0.0)
+        if w_sum > 0: 
+            pxkhat = w[k] / w_sum
+
+        # SA update 
+        pxk = pxk + bb_step * (pxkhat - pxk)
+        sxk = sxk + bb_step * (pxkhat*datum - sxk)
+        if pxk>0: # (avoiding division by zero)
+            muk = sxk/pxk
+
+        if phi == 'phi_KL':
+            for i in range(muk.shape[0]):
+                if muk[i]<pzero:
+                    muk[i] = pzero
+
+        px[k] = pxk
+        sx[k] = sxk
+        mu[k] = muk
+
+        # replace the k-th term of the normalizer
+        d = weight_x*_BregmanD(datum[:lenx], mu[k][:lenx], phi) + \
+            weight_y*_BregmanD(datum[lenx:], mu[k][lenx:], phi)
+        w_new = mask[k] * px[k] * np.exp(-d * T_inv)
+        w_sum = w_sum + w_new - w[k]
+        w[k] = w_new
+        if w_sum <= 0:
+            w_sum = np.sum(w)
 
     return px, sx, mu
 

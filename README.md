@@ -206,6 +206,14 @@ Numba Jit
     - jit = True
         # Using jit/python for Bregman divergences
 
+Stochastic Approximation Update
+
+    - linear_update = True
+        # O(K) cost per observation: the normalizer of the Gibbs probabilities is computed once
+        # per observation and updated incrementally after each codevector update.
+        # False: recompute it for every codevector (O(K^2) per observation).
+        # Both give the same results up to floating-point rounding.
+
 ## Model Parameters 
 
 Tree Structure
